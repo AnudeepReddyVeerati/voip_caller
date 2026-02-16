@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'dart:async';
 
+@Deprecated(
+    'Use WebRTCCall.start(callId, isCaller: false, video: true) from call_service.dart')
 Future<StreamSubscription<QuerySnapshot<Map<String, dynamic>>>> answerCall(
   String callId,
   RTCPeerConnection pc,
@@ -44,7 +46,6 @@ Future<StreamSubscription<QuerySnapshot<Map<String, dynamic>>>> answerCall(
       'sdp': answer.sdp,
       'type': answer.type,
     },
-    'status': 'connected',
   });
 
   // Send ICE candidates
@@ -57,20 +58,28 @@ Future<StreamSubscription<QuerySnapshot<Map<String, dynamic>>>> answerCall(
     }
   };
 
-  final sub = callDoc.collection('callerIce').snapshots().listen((snap) async {
-    for (var doc in snap.docs) {
-      final cand = doc.data();
-      try {
-        await pc.addCandidate(RTCIceCandidate(
-          cand['candidate'],
-          cand['sdpMid'],
-          cand['sdpMLineIndex'],
-        ));
-      } catch (e) {
-        debugPrint('Failed to add ICE candidate: $e');
+  final Set<String> seenIceIds = {};
+  final sub = callDoc.collection('callerIce').snapshots().listen(
+    (snap) async {
+      for (var doc in snap.docs) {
+        if (seenIceIds.contains(doc.id)) continue;
+        seenIceIds.add(doc.id);
+        final cand = doc.data();
+        try {
+          await pc.addCandidate(RTCIceCandidate(
+            cand['candidate'],
+            cand['sdpMid'],
+            cand['sdpMLineIndex'],
+          ));
+        } catch (e) {
+          debugPrint('Failed to add ICE candidate: $e');
+        }
       }
-    }
-  });
+    },
+    onError: (e) {
+      debugPrint('Error listening to caller ICE: $e');
+    },
+  );
 
   return sub;
 }

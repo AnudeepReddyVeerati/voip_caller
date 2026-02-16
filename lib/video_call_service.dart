@@ -3,6 +3,11 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:uuid/uuid.dart';
 import 'dart:async';
 
+/// Legacy signaling service.
+/// Do not use in active flows; use `WebRTCCall.start(...)` from `call_service.dart`.
+@Deprecated(
+  'Legacy/unused. Use WebRTCCall.start(callId, isCaller, video: true) from call_service.dart.',
+)
 class VideoCallService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final RTCPeerConnection _peerConnection;

@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'call_log_service.dart';
+import 'notification_service.dart';
 
 class VideoCallScreen extends StatefulWidget {
   final String callId;
@@ -25,6 +28,7 @@ class VideoCallScreen extends StatefulWidget {
 }
 
 class _VideoCallScreenState extends State<VideoCallScreen> {
+  static const int _ongoingCallNotificationId = 9002;
   final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer _remoteRenderer = RTCVideoRenderer();
   RTCPeerConnection? _pc;
@@ -38,7 +42,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   final _callLogService = CallLogService();
   bool _loggedCall = false;
   bool _appliedAnswer = false;
+  bool _isEnding = false;
   late DateTime _callStartTime;
+  final Set<String> _seenCallerIceIds = {};
+  final Set<String> _seenReceiverIceIds = {};
 
   final _config = {
     'iceServers': [
@@ -130,6 +137,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       'callId': widget.callId,
       'callerId': widget.callerId,
       'calleeId': widget.calleeId,
+      'receiverId': widget.calleeId,
     }, SetOptions(merge: true));
 
     _pc!.onIceCandidate = (c) async {
@@ -175,6 +183,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       // listen for remote ICE candidates from callee
       _iceSub = callDoc.collection('receiverIce').snapshots().listen((snap) {
         for (var d in snap.docs) {
+          if (_seenReceiverIceIds.contains(d.id)) continue;
+          _seenReceiverIceIds.add(d.id);
           final cand = d.data();
           try {
             _pc?.addCandidate(RTCIceCandidate(
@@ -202,6 +212,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       // listen for remote ICE candidates from caller
       _iceSub = callDoc.collection('callerIce').snapshots().listen((snap) {
         for (var d in snap.docs) {
+          if (_seenCallerIceIds.contains(d.id)) continue;
+          _seenCallerIceIds.add(d.id);
           final cand = d.data();
           try {
             _pc?.addCandidate(RTCIceCandidate(
@@ -212,14 +224,86 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         }
       });
     }
+
+    await _startForegroundCallService();
+    await NotificationService.instance.showOngoingCallNotification(
+      id: _ongoingCallNotificationId,
+      title: 'Video call in progress',
+      body: 'Tap to return to call',
+    );
   }
 
-  Future<void> _endCall() async {
+  Future<void> _endCall({String callDocStatus = 'ended'}) async {
+    if (_isEnding) return;
+    _isEnding = true;
     await _answerSub?.cancel();
     await _iceSub?.cancel();
     await _localStream?.dispose();
     await _remoteStream?.dispose();
     await _pc?.close();
+    try {
+      await _firestore.collection('calls').doc(widget.callId).update({
+        'status': callDocStatus,
+        'callEndTime': FieldValue.serverTimestamp(),
+        'endedAt': FieldValue.serverTimestamp(),
+      });
+      await _stopForegroundCallService();
+      await NotificationService.instance
+          .cancelNotification(_ongoingCallNotificationId);
+    } catch (e) {
+      debugPrint('Failed to update video call status to ended: $e');
+    }
+  }
+
+  Future<void> _startForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'ongoing_call_channel',
+          channelName: 'Ongoing Calls',
+          channelDescription: 'Persistent notification while a call is active',
+          channelImportance: NotificationChannelImportance.LOW,
+          priority: NotificationPriority.LOW,
+          visibility: NotificationVisibility.VISIBILITY_PUBLIC,
+          isSticky: true,
+        ),
+        iosNotificationOptions: const IOSNotificationOptions(),
+        foregroundTaskOptions: const ForegroundTaskOptions(
+          interval: 5000,
+          autoRunOnBoot: false,
+          allowWakeLock: true,
+          allowWifiLock: true,
+        ),
+      );
+
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (!isRunning) {
+        await FlutterForegroundTask.startService(
+          notificationTitle: 'Video call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      } else {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Video call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to start foreground call service: $e');
+    }
+  }
+
+  Future<void> _stopForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (isRunning) {
+        await FlutterForegroundTask.stopService();
+      }
+    } catch (e) {
+      debugPrint('Failed to stop foreground call service: $e');
+    }
   }
 
   Future<String> _getUserEmail(String uid) async {
@@ -229,6 +313,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
   Future<void> _logCall({
     required String status,
+    required String direction,
   }) async {
     if (_loggedCall) return;
     final currentUser = FirebaseAuth.instance.currentUser;
@@ -249,6 +334,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     final receiverName = receiverEmail.isNotEmpty ? receiverEmail : receiverId;
 
     await _callLogService.saveCallLog(
+      callId: widget.callId,
+      callLogId: '${widget.callId}_${currentUser.uid}',
       callerId: callerId,
       callerName: callerName,
       callerEmail: callerEmail,
@@ -259,8 +346,29 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       callEndTime: DateTime.now(),
       callStatus: status,
       callType: 'video',
+      direction: direction,
     );
     _loggedCall = true;
+  }
+
+  Future<Map<String, String>> _resolveEndStatuses() async {
+    final callSnap =
+        await _firestore.collection('calls').doc(widget.callId).get();
+    final data = callSnap.data() ?? <String, dynamic>{};
+    final status = data['status'] as String?;
+    final isConnected = data['acceptedAt'] != null ||
+        data['callConnectedAt'] != null ||
+        status == 'accepted' ||
+        status == 'connected' ||
+        status == 'active' ||
+        status == 'ended';
+
+    if (isConnected) {
+      return {'logStatus': 'completed', 'docStatus': 'ended'};
+    }
+
+    final unansweredStatus = widget.isCaller ? 'cancelled' : 'missed';
+    return {'logStatus': unansweredStatus, 'docStatus': unansweredStatus};
   }
 
   @override
@@ -294,7 +402,14 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
               onPressed: () async {
-                await _logCall(status: 'completed');
+                final statuses = await _resolveEndStatuses();
+                await _logCall(
+                  status: statuses['logStatus'] ?? 'completed',
+                  direction: widget.isCaller ? 'outgoing' : 'incoming',
+                );
+                await _endCall(
+                  callDocStatus: statuses['docStatus'] ?? 'ended',
+                );
                 if (!mounted) return;
                 Navigator.of(this.context).pop();
               },

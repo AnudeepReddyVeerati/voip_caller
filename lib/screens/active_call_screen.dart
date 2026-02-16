@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -33,30 +34,45 @@ class ActiveCallScreenEnhanced extends StatefulWidget {
       _ActiveCallScreenEnhancedState();
 }
 
-class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
-    with WidgetsBindingObserver {
+class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced> {
+  // Call control state
   bool _isMuted = false;
   bool _isSpeakerOn = false;
   bool _isVideoOn = true;
-  int _callDurationSeconds = 0;
-  late DateTime _callStartTime;
   bool _isEnding = false;
+
+  // Timer state
+  late DateTime _callStartTime;
+  int _callDurationSeconds = 0;
+  late Timer _callTimer; // ✅ Explicit timer
 
   @override
   void initState() {
     super.initState();
     _callStartTime = DateTime.now();
-    _startCallTimer();
+    _initializeCallTimer(); // ✅ Proper timer initialization
     _logCallStarted();
-    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _callTimer.cancel(); // ✅ CRITICAL: Cancel timer explicitly
     super.dispose();
   }
 
+  /// Initialize the call timer with explicit management
+  void _initializeCallTimer() {
+    _callTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        setState(() {
+          _callDurationSeconds =
+              DateTime.now().difference(_callStartTime).inSeconds;
+        });
+      }
+    });
+  }
+
+  /// Log call start to Firestore
   Future<void> _logCallStarted() async {
     try {
       await FirebaseFirestore.instance
@@ -68,7 +84,6 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
         'status': 'active',
       });
 
-      // Update user's active calls
       final currentUser = FirebaseAuth.instance.currentUser;
       if (currentUser != null) {
         await FirebaseFirestore.instance
@@ -81,27 +96,15 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
         });
       }
     } catch (e) {
-      print('Error logging call start: $e');
+      debugPrint('Error logging call start: $e');
     }
   }
 
-  void _startCallTimer() {
-    Future.doWhile(() async {
-      await Future.delayed(const Duration(seconds: 1));
-      if (mounted) {
-        setState(() {
-          _callDurationSeconds =
-              DateTime.now().difference(_callStartTime).inSeconds;
-        });
-      }
-      return mounted;
-    });
-  }
-
+  /// Format duration as HH:MM:SS
   String _formatDuration(int seconds) {
-    int hours = seconds ~/ 3600;
-    int minutes = (seconds % 3600) ~/ 60;
-    int secs = seconds % 60;
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    final secs = seconds % 60;
 
     if (hours > 0) {
       return '${hours.toString().padLeft(2, '0')}:'
@@ -113,10 +116,11 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
     }
   }
 
+  /// Show end call confirmation dialog
   Future<void> _endCallConfirm() async {
     if (_isEnding) return;
 
-    bool? confirmed = await showDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -142,6 +146,7 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
     }
   }
 
+  /// End the call and cleanup resources
   Future<void> _endCall() async {
     if (_isEnding) return;
     setState(() => _isEnding = true);
@@ -152,6 +157,14 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
 
       final callEndTime = DateTime.now();
       final duration = callEndTime.difference(_callStartTime).inSeconds;
+      final callDoc = await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .get();
+      final callData = callDoc.data() ?? <String, dynamic>{};
+      final direction = (callData['callerId'] as String?) == currentUser.uid
+          ? 'outgoing'
+          : 'incoming';
 
       // Update call status
       await FirebaseFirestore.instance
@@ -164,20 +177,22 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
         'endedAt': FieldValue.serverTimestamp(),
       });
 
-      // Save call log
-      await FirebaseFirestore.instance.collection('callLogs').add({
+      // Save call log (same schema/collection used by CallLogService)
+      await FirebaseFirestore.instance.collection('call_logs').add({
+        'callId': widget.callId,
         'callerId': currentUser.uid,
         'callerName': currentUser.displayName ?? 'User',
         'callerEmail': currentUser.email ?? '',
         'receiverId': widget.otherUserId,
         'receiverName': widget.otherUserName,
         'receiverEmail': widget.otherUserEmail,
-        'callStartTime': _callStartTime,
-        'callEndTime': callEndTime,
+        'callStartTime': Timestamp.fromDate(_callStartTime),
+        'callEndTime': Timestamp.fromDate(callEndTime),
         'durationSeconds': duration,
         'callStatus': 'completed',
         'callType': widget.callType,
-        'callId': widget.callId,
+        'direction': direction,
+        'participants': [currentUser.uid, widget.otherUserId],
         'createdAt': FieldValue.serverTimestamp(),
       });
 
@@ -201,7 +216,7 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
           .collection('users')
           .doc(currentUser.uid)
           .update({
-        'currentCall': null,
+        'currentCall': FieldValue.delete(),
         'isInCall': false,
         'lastCallEnd': FieldValue.serverTimestamp(),
       });
@@ -209,10 +224,13 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
       widget.onEndCall();
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      print('Error ending call: $e');
+      debugPrint('Error ending call: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error ending call: $e')),
+          SnackBar(
+            content: Text('Error ending call: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } finally {
@@ -220,30 +238,28 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
     }
   }
 
+  /// Toggle microphone
   void _toggleMute() {
     setState(() => _isMuted = !_isMuted);
     widget.onMuteToggle(_isMuted);
-
-    // Log mute action
     _logCallAction('mute', _isMuted);
   }
 
+  /// Toggle speaker
   void _toggleSpeaker() {
     setState(() => _isSpeakerOn = !_isSpeakerOn);
     widget.onSpeakerToggle(_isSpeakerOn);
-
-    // Log speaker action
     _logCallAction('speaker', _isSpeakerOn);
   }
 
+  /// Toggle video
   void _toggleVideo() {
     setState(() => _isVideoOn = !_isVideoOn);
     widget.onVideoToggle(_isVideoOn);
-
-    // Log video action
     _logCallAction('video', _isVideoOn);
   }
 
+  /// Log call action to Firestore
   Future<void> _logCallAction(String action, bool state) async {
     try {
       await FirebaseFirestore.instance.collection('callActions').add({
@@ -254,16 +270,17 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
         'timestamp': FieldValue.serverTimestamp(),
       });
     } catch (e) {
-      print('Error logging call action: $e');
+      debugPrint('Error logging call action: $e');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return WillPopScope(
-      onWillPop: () async {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
         await _endCallConfirm();
-        return false;
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -329,7 +346,7 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
               'Call in progress',
               style: TextStyle(
                 fontSize: 14,
-                color: Colors.white.withOpacity(0.7),
+                color: Colors.white.withValues(alpha: 0.7),
               ),
             ),
             const SizedBox(height: 24),
@@ -387,12 +404,13 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
                 ],
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.15),
+                  color: Colors.white.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: Colors.white.withOpacity(0.3),
+                    color: Colors.white.withValues(alpha: 0.3),
                   ),
                 ),
                 child: Row(
@@ -445,20 +463,25 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
                   _buildControlButton(
                     icon: _isMuted ? Icons.mic_off : Icons.mic,
                     label: _isMuted ? 'Unmute' : 'Mute',
-                    color: _isMuted ? Colors.red.shade600 : Colors.grey.shade700,
+                    color:
+                        _isMuted ? Colors.red.shade600 : Colors.grey.shade700,
                     onTap: _toggleMute,
                   ),
                   _buildControlButton(
                     icon: _isSpeakerOn ? Icons.volume_up : Icons.volume_down,
                     label: _isSpeakerOn ? 'Speaker' : 'Earpiece',
-                    color: _isSpeakerOn ? Colors.blue.shade600 : Colors.grey.shade700,
+                    color: _isSpeakerOn
+                        ? Colors.blue.shade600
+                        : Colors.grey.shade700,
                     onTap: _toggleSpeaker,
                   ),
                   if (widget.callType == 'video')
                     _buildControlButton(
                       icon: _isVideoOn ? Icons.videocam : Icons.videocam_off,
                       label: _isVideoOn ? 'Video' : 'No Video',
-                      color: _isVideoOn ? Colors.blue.shade600 : Colors.red.shade600,
+                      color: _isVideoOn
+                          ? Colors.blue.shade600
+                          : Colors.red.shade600,
                       onTap: _toggleVideo,
                     ),
                 ],
@@ -476,7 +499,7 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.red.withOpacity(0.5),
+                        color: Colors.red.withValues(alpha: 0.5),
                         blurRadius: 12,
                         spreadRadius: 2,
                       ),
@@ -539,7 +562,7 @@ class _ActiveCallScreenEnhancedState extends State<ActiveCallScreenEnhanced>
               color: color,
               boxShadow: [
                 BoxShadow(
-                  color: color.withOpacity(0.5),
+                  color: color.withValues(alpha: 0.5),
                   blurRadius: 8,
                   spreadRadius: 2,
                 ),

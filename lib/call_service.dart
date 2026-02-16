@@ -69,6 +69,7 @@ class CallService {
   Future<String> createCall(
     String receiverId,
     String receiverEmail, {
+    String callType = 'audio',
     String? callbackId,
   }) async {
     return _guardFirestore(() async {
@@ -87,9 +88,31 @@ class CallService {
         "receiverId": receiverId,
         "receiverEmail": receiverEmail,
         "status": "calling",
+        "callType": callType,
         "createdAt": FieldValue.serverTimestamp(),
         if (callbackId != null) "callbackId": callbackId,
       });
+
+      // Auto-mark as missed if no one answers within 30 seconds.
+      unawaited(
+        Future<void>(() async {
+          await Future.delayed(const Duration(seconds: 30));
+          try {
+            final callRef = _firestore.collection("calls").doc(callId);
+            final callDoc = await callRef.get();
+            final status = callDoc.data()?["status"] as String?;
+            if (status == "calling") {
+              await callRef.update({
+                "status": "missed",
+                "callEndTime": FieldValue.serverTimestamp(),
+                "endedAt": FieldValue.serverTimestamp(),
+              });
+            }
+          } catch (e) {
+            debugPrint("Missed-call timeout check failed: $e");
+          }
+        }),
+      );
       return callId;
     });
   }
@@ -273,6 +296,7 @@ class CallService {
       _requireUser();
       await _firestore.collection("calls").doc(callId).update({
         "status": "ended",
+        "callEndTime": FieldValue.serverTimestamp(),
         "endedAt": FieldValue.serverTimestamp(),
       });
     });
@@ -332,11 +356,15 @@ class WebRTCCall {
 
       pc = await createPeerConnection(config);
       // Log connection / ICE states for diagnostics
-      pc!.onConnectionState = (state) {
-        debugPrint('WebRTCCall PeerConnection state: $state');
-      };
       pc!.onIceConnectionState = (state) {
         debugPrint('WebRTCCall ICE connection state: $state');
+      };
+      pc!.onConnectionState = (state) {
+        debugPrint('WebRTCCall PeerConnection state: $state');
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+            state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+          _handleConnectionFailure(callId);
+        }
       };
       debugPrint('PeerConnection created for callId=$callId');
 
@@ -384,15 +412,6 @@ class WebRTCCall {
           } catch (e) {
             debugPrint('Failed to add ICE candidate: $e');
           }
-        }
-      };
-
-      pc!.onConnectionState = (state) {
-        debugPrint('Connection state: $state');
-        if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-            state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
-          // Connection failed or closed
-          _handleConnectionFailure(callId);
         }
       };
 
@@ -527,14 +546,9 @@ class WebRTCCall {
     _isClosing = true;
 
     try {
+      // Only clean up WebRTC resources here.
+      // Call status is managed by higher-level screens.
       await _cleanup();
-
-      await _guardFirestore(() {
-        return _firestore.collection("calls").doc(callId).update({
-          "status": "ended",
-          "endedAt": FieldValue.serverTimestamp(),
-        });
-      });
     } catch (e) {
       debugPrint('Error closing call: $e');
     } finally {

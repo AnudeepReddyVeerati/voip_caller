@@ -40,10 +40,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     if (!_agreeToTerms) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please agree to Terms of Service'),
-          backgroundColor: Colors.orange,
+        SnackBar(
+          content: const Text('Please agree to Terms of Service'),
+          backgroundColor: Colors.orange.shade600,
           behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          elevation: 4,
         ),
       );
       return;
@@ -85,10 +91,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       // Show success message
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Account created successfully!'),
-          backgroundColor: Colors.green,
+        SnackBar(
+          content: const Text('Account created successfully!'),
+          backgroundColor: Colors.green.shade600,
           behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          elevation: 4,
         ),
       );
 
@@ -133,10 +145,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
       backgroundColor: Colors.grey.shade50,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.grey.shade50,
+        backgroundColor: Colors.white,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.black87),
           onPressed: () => Navigator.pop(context),
+          tooltip: 'Back',
+        ),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(
+            height: 1,
+            color: Colors.grey.shade200,
+          ),
         ),
       ),
       body: SafeArea(
@@ -152,11 +172,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                 // Form
                 _buildRegisterForm(),
-                const SizedBox(height: 20),
+                const SizedBox(height: 22),
 
                 // Error message
                 if (_errorMessage != null) _buildErrorMessage(),
-                if (_errorMessage != null) const SizedBox(height: 20),
+                if (_errorMessage != null) const SizedBox(height: 22),
 
                 // Terms checkbox
                 _buildTermsCheckbox(),
@@ -181,21 +201,31 @@ class _RegisterScreenState extends State<RegisterScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               colors: [Colors.green.shade400, Colors.green.shade600],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.green.shade300.withValues(alpha: 0.4),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
           ),
-          child: const Icon(Icons.person_add, color: Colors.white, size: 28),
+          child: const Icon(Icons.person_add, color: Colors.white, size: 32),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 28),
         Text(
           'Create Account',
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w700,
                 color: Colors.black87,
+                fontSize: 28,
               ),
         ),
         const SizedBox(height: 8),
@@ -203,6 +233,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'Join millions using VOIP calling',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Colors.grey.shade600,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
               ),
         ),
       ],
@@ -218,19 +250,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
           TextFormField(
             controller: _nameController,
             textCapitalization: TextCapitalization.words,
+            enabled: !_isLoading,
             decoration: InputDecoration(
               labelText: 'Full Name',
               hintText: 'Enter your full name',
-              prefixIcon: const Icon(Icons.person_outline),
+              prefixIcon: const Icon(Icons.person_outline, color: Colors.green),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: Colors.grey.shade300, width: 1.5),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(
                   color: Colors.green,
                   width: 2,
@@ -238,6 +271,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               filled: true,
               fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
             ),
             validator: (value) {
               if (value?.isEmpty ?? true) {
@@ -249,26 +286,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
               return null;
             },
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
 
           // Email field
           TextFormField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
             autocorrect: false,
+            enabled: !_isLoading,
             decoration: InputDecoration(
               labelText: 'Email Address',
               hintText: 'Enter your email',
-              prefixIcon: const Icon(Icons.email_outlined),
+              prefixIcon: const Icon(Icons.email_outlined, color: Colors.green),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: Colors.grey.shade300, width: 1.5),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(
                   color: Colors.green,
                   width: 2,
@@ -276,6 +314,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               filled: true,
               fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
             ),
             validator: (value) {
               if (value?.isEmpty ?? true) {
@@ -287,16 +329,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
               return null;
             },
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
 
           // Password field
           TextFormField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            enabled: !_isLoading,
             decoration: InputDecoration(
               labelText: 'Password',
               hintText: 'Enter your password',
-              prefixIcon: const Icon(Icons.lock_outlined),
+              prefixIcon: const Icon(Icons.lock_outlined, color: Colors.green),
               suffixIcon: IconButton(
                 icon: Icon(
                   _obscurePassword ? Icons.visibility_off : Icons.visibility,
@@ -309,14 +352,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 },
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: Colors.grey.shade300, width: 1.5),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(
                   color: Colors.green,
                   width: 2,
@@ -324,6 +367,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               filled: true,
               fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
             ),
             validator: (value) {
               if (value?.isEmpty ?? true) {
@@ -335,16 +382,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
               return null;
             },
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
 
           // Confirm password field
           TextFormField(
             controller: _confirmPasswordController,
             obscureText: _obscureConfirmPassword,
+            enabled: !_isLoading,
             decoration: InputDecoration(
               labelText: 'Confirm Password',
               hintText: 'Confirm your password',
-              prefixIcon: const Icon(Icons.lock_outlined),
+              prefixIcon: const Icon(Icons.lock_outlined, color: Colors.green),
               suffixIcon: IconButton(
                 icon: Icon(
                   _obscureConfirmPassword
@@ -359,14 +407,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 },
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: Colors.grey.shade300, width: 1.5),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(
                   color: Colors.green,
                   width: 2,
@@ -374,6 +422,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               filled: true,
               fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
             ),
             validator: (value) {
               if (value?.isEmpty ?? true) {
@@ -392,22 +444,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Widget _buildErrorMessage() {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.red.shade50,
-        border: Border.all(color: Colors.red.shade300),
-        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.red.shade300, width: 1.5),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
-          Icon(Icons.error_outline, color: Colors.red.shade600),
+          Icon(
+            Icons.error_outline,
+            color: Colors.red.shade600,
+            size: 22,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               _errorMessage!,
               style: TextStyle(
-                color: Colors.red.shade600,
-                fontSize: 14,
+                color: Colors.red.shade700,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
               ),
             ),
           ),
@@ -418,16 +475,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Widget _buildTermsCheckbox() {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Checkbox(
-          value: _agreeToTerms,
-          onChanged: (value) {
-            setState(() {
-              _agreeToTerms = value ?? false;
-            });
-          },
-          activeColor: Colors.green,
+        SizedBox(
+          width: 24,
+          height: 24,
+          child: Checkbox(
+            value: _agreeToTerms,
+            onChanged: (value) {
+              setState(() {
+                _agreeToTerms = value ?? false;
+              });
+            },
+            activeColor: Colors.green,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
         ),
+        const SizedBox(width: 12),
         Expanded(
           child: GestureDetector(
             onTap: () {
@@ -438,15 +504,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
             child: RichText(
               text: TextSpan(
                 text: 'I agree to ',
-                style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                style: TextStyle(
+                  color: Colors.grey.shade700,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
                 children: [
                   TextSpan(
                     text: 'Terms of Service',
                     style: const TextStyle(
                       color: Colors.green,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                       decoration: TextDecoration.underline,
                     ),
+                    recognizer: TapGestureRecognizer()
+                      ..onTap = () {
+                        // TODO: Navigate to terms screen
+                      },
                   ),
                   TextSpan(
                     text: ' and ',
@@ -456,9 +530,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     text: 'Privacy Policy',
                     style: const TextStyle(
                       color: Colors.green,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                       decoration: TextDecoration.underline,
                     ),
+                    recognizer: TapGestureRecognizer()
+                      ..onTap = () {
+                        // TODO: Navigate to privacy screen
+                      },
                   ),
                 ],
               ),
@@ -479,25 +557,29 @@ class _RegisterScreenState extends State<RegisterScreen> {
           backgroundColor: Colors.green,
           foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
           ),
-          elevation: 2,
+          elevation: 3,
           disabledBackgroundColor: Colors.grey.shade400,
+          shadowColor: Colors.green.withValues(alpha: 0.4),
         ),
         child: _isLoading
-            ? const SizedBox(
-                height: 20,
-                width: 20,
+            ? SizedBox(
+                height: 24,
+                width: 24,
                 child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  strokeWidth: 2.5,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    Colors.grey.shade300,
+                  ),
                 ),
               )
             : const Text(
                 'Create Account',
                 style: TextStyle(
                   fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
                 ),
               ),
       ),
@@ -509,13 +591,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: RichText(
         text: TextSpan(
           text: 'Already have an account? ',
-          style: TextStyle(color: Colors.grey.shade600),
+          style: TextStyle(
+            color: Colors.grey.shade700,
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+          ),
           children: [
             TextSpan(
               text: 'Sign In',
               style: const TextStyle(
                 color: Colors.green,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
+                decoration: TextDecoration.underline,
               ),
               recognizer: TapGestureRecognizer()
                 ..onTap = () {

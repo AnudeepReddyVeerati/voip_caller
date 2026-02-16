@@ -1,27 +1,35 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-
+import 'app_navigator.dart';
 
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
 
-  final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
+  final FlutterLocalNotificationsPlugin _local =
+      FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   StreamSubscription<RemoteMessage>? _messageSub;
   StreamSubscription<RemoteMessage>? _messageOpenedSub;
+  StreamSubscription<String>? _tokenRefreshSub;
 
-  static const String _channelId = 'incoming_calls';
+  static const String _channelId = 'incoming_call_channel';
   static const String _channelName = 'Incoming Calls';
   static const String _channelDescription = 'Notifications for incoming calls';
+  static const String _ongoingCallChannelId = 'ongoing_call_channel';
+  static const String _ongoingCallChannelName = 'Ongoing Calls';
+  static const String _ongoingCallChannelDescription =
+      'Persistent notification while a call is active';
 
   Future<void> init() async {
     if (_initialized) return;
-    
+
     try {
       // Initialize local notifications
       const android = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -30,19 +38,18 @@ class NotificationService {
         requestBadgePermission: true,
         requestSoundPermission: true,
       );
-      
+
       await _local.initialize(
-        const InitializationSettings(android: android, iOS: ios),
+        settings: const InitializationSettings(android: android, iOS: ios),
         onDidReceiveNotificationResponse: _onNotificationTapped,
       );
 
       // Create notification channel for Android
       final AndroidFlutterLocalNotificationsPlugin? androidImpl =
-    _local.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+          _local.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
 
-await _ensureChannel(androidImpl);
-
+      await _ensureChannel(androidImpl);
 
       // Request FCM permissions
       final settings = await FirebaseMessaging.instance.requestPermission(
@@ -55,29 +62,33 @@ await _ensureChannel(androidImpl);
       );
 
       if (settings.authorizationStatus == AuthorizationStatus.authorized) {
-        print('User granted notification permission');
-      } else if (settings.authorizationStatus == AuthorizationStatus.provisional) {
-        print('User granted provisional notification permission');
+        debugPrint('User granted notification permission');
+      } else if (settings.authorizationStatus ==
+          AuthorizationStatus.provisional) {
+        debugPrint('User granted provisional notification permission');
       } else {
-        print('User declined or has not accepted notification permission');
+        debugPrint('User declined or has not accepted notification permission');
       }
 
       // Listen to foreground messages
       _messageSub = FirebaseMessaging.onMessage.listen((message) async {
-        print('Received foreground message: ${message.messageId}');
+        debugPrint('Received foreground message: ${message.messageId}');
         await _handleIncomingMessage(message);
       });
 
       // Listen to messages that opened the app
-      _messageOpenedSub = FirebaseMessaging.onMessageOpenedApp.listen((message) {
-        print('App opened from notification: ${message.messageId}');
+      _messageOpenedSub =
+          FirebaseMessaging.onMessageOpenedApp.listen((message) {
+        debugPrint('App opened from notification: ${message.messageId}');
         _handleNotificationOpen(message);
       });
 
       // Check if app was opened from a terminated state
-      final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
+      final initialMessage =
+          await FirebaseMessaging.instance.getInitialMessage();
       if (initialMessage != null) {
-        print('App opened from terminated state: ${initialMessage.messageId}');
+        debugPrint(
+            'App opened from terminated state: ${initialMessage.messageId}');
         _handleNotificationOpen(initialMessage);
       }
 
@@ -85,14 +96,15 @@ await _ensureChannel(androidImpl);
       await registerDeviceToken();
 
       // Listen for token refresh
-      FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
-        print('FCM token refreshed: $newToken');
+      _tokenRefreshSub =
+          FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
+        debugPrint('FCM token refreshed: $newToken');
         _updateDeviceToken(newToken);
       });
 
       _initialized = true;
     } catch (e) {
-      print('Failed to initialize notifications: $e');
+      debugPrint('Failed to initialize notifications: $e');
       rethrow;
     }
   }
@@ -101,7 +113,7 @@ await _ensureChannel(androidImpl);
     AndroidFlutterLocalNotificationsPlugin? androidImpl,
   ) async {
     if (androidImpl == null) return;
-    
+
     try {
       const channel = AndroidNotificationChannel(
         _channelId,
@@ -114,15 +126,25 @@ await _ensureChannel(androidImpl);
         showBadge: true,
       );
       await androidImpl.createNotificationChannel(channel);
-      print('Notification channel created successfully');
+      const ongoingChannel = AndroidNotificationChannel(
+        _ongoingCallChannelId,
+        _ongoingCallChannelName,
+        description: _ongoingCallChannelDescription,
+        importance: Importance.low,
+        playSound: false,
+      );
+      await androidImpl.createNotificationChannel(ongoingChannel);
+      debugPrint('Notification channel created successfully');
     } catch (e) {
-      print('Failed to create notification channel: $e');
+      debugPrint('Failed to create notification channel: $e');
     }
   }
 
   Future<void> _handleIncomingMessage(RemoteMessage message) async {
     final notification = message.notification;
     final data = message.data;
+    final type = data['type'] as String?;
+    final isCallType = type == 'call' || type == 'incoming_call';
 
     if (notification != null) {
       final title = notification.title ?? 'Incoming Call';
@@ -130,6 +152,7 @@ await _ensureChannel(androidImpl);
       await showIncomingCallNotification(
         title: title,
         body: body,
+        callStyle: isCallType,
         payload: data,
       );
     } else if (data.isNotEmpty) {
@@ -139,24 +162,69 @@ await _ensureChannel(androidImpl);
       await showIncomingCallNotification(
         title: title,
         body: body,
+        callStyle: isCallType,
         payload: data,
       );
     }
   }
 
   void _handleNotificationOpen(RemoteMessage message) {
-    // Handle navigation when notification is tapped
     final data = message.data;
-    print('Notification opened with data: $data');
-    
-    // TODO: Navigate to appropriate screen based on data
-    // For example: if data contains callId, navigate to call screen
+    debugPrint('Notification opened with data: $data');
+    _routeFromPayload(data);
   }
 
-  void _onNotificationTapped(NotificationResponse response) {
-    print('Notification tapped: ${response.payload}');
-    // Handle local notification tap
-    // You can parse the payload and navigate accordingly
+  Future<void> _onNotificationTapped(NotificationResponse response) async {
+    debugPrint('Notification tapped: ${response.payload}');
+    final payload = response.payload;
+    if (payload == null) return;
+
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(payload) as Map<String, dynamic>;
+      debugPrint('Parsed local notification payload: $data');
+    } catch (e) {
+      debugPrint('Failed to parse notification payload: $e');
+      return;
+    }
+
+    final actionId = response.actionId;
+    if (actionId == 'ACCEPT') {
+      _routeFromPayload(data);
+      return;
+    }
+
+    if (actionId == 'REJECT') {
+      final callId = data['callId'] as String?;
+      if (callId != null && callId.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance
+              .collection('calls')
+              .doc(callId)
+              .update({
+            'status': 'ended',
+            'endedAt': FieldValue.serverTimestamp(),
+          });
+        } catch (e) {
+          debugPrint('Failed to reject call from notification: $e');
+        }
+      }
+      return;
+    }
+
+    _routeFromPayload(data);
+  }
+
+  void _routeFromPayload(Map<String, dynamic> data) {
+    final nav = appNavigatorKey.currentState;
+    if (nav == null) return;
+
+    final type = data['type'] as String?;
+    if (type == 'incoming_call' ||
+        type == 'callback_reminder' ||
+        data['callId'] != null) {
+      nav.pushNamedAndRemoveUntil('/users', (route) => false);
+    }
   }
 
   Future<void> showIncomingCallNotification({
@@ -164,6 +232,7 @@ await _ensureChannel(androidImpl);
     required String body,
     Map<String, dynamic>? payload,
     int id = 1001,
+    bool callStyle = true,
   }) async {
     try {
       final details = NotificationDetails(
@@ -175,12 +244,33 @@ await _ensureChannel(androidImpl);
           priority: Priority.high,
           playSound: true,
           enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 1000, 500, 1000]),
           enableLights: true,
           color: const Color(0xFF2196F3),
           icon: '@mipmap/ic_launcher',
-          fullScreenIntent: true, // Shows notification even when screen is locked
-          category: AndroidNotificationCategory.call,
+          sound: callStyle
+              ? const RawResourceAndroidNotificationSound('incoming_call')
+              : null,
+          fullScreenIntent: callStyle,
+          category: callStyle ? AndroidNotificationCategory.call : null,
           visibility: NotificationVisibility.public,
+          ongoing: callStyle,
+          autoCancel: !callStyle,
+          actions: callStyle
+              ? <AndroidNotificationAction>[
+                  const AndroidNotificationAction(
+                    'ACCEPT',
+                    'Accept',
+                    showsUserInterface: true,
+                    cancelNotification: true,
+                  ),
+                  const AndroidNotificationAction(
+                    'REJECT',
+                    'Reject',
+                    cancelNotification: true,
+                  ),
+                ]
+              : <AndroidNotificationAction>[],
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
@@ -190,24 +280,57 @@ await _ensureChannel(androidImpl);
           interruptionLevel: InterruptionLevel.critical,
         ),
       );
-      
+
+      final String? payloadString =
+          payload != null ? jsonEncode(payload) : null;
+
       await _local.show(
-        id,
-        title,
-        body,
-        details,
-        payload: payload != null ? payload.toString() : null,
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: details,
+        payload: payloadString,
       );
     } catch (e) {
-      print('Failed to show notification: $e');
+      debugPrint('Failed to show notification: $e');
     }
   }
 
   Future<void> cancelNotification(int id) async {
     try {
-      await _local.cancel(id);
+      await _local.cancel(id: id);
     } catch (e) {
-      print('Failed to cancel notification: $e');
+      debugPrint('Failed to cancel notification: $e');
+    }
+  }
+
+  Future<void> showOngoingCallNotification({
+    required String title,
+    required String body,
+    int id = 9001,
+  }) async {
+    try {
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _ongoingCallChannelId,
+          _ongoingCallChannelName,
+          channelDescription: _ongoingCallChannelDescription,
+          importance: Importance.low,
+          priority: Priority.low,
+          ongoing: true,
+          autoCancel: false,
+          category: AndroidNotificationCategory.call,
+        ),
+      );
+
+      await _local.show(
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: details,
+      );
+    } catch (e) {
+      debugPrint('Failed to show ongoing call notification: $e');
     }
   }
 
@@ -215,7 +338,7 @@ await _ensureChannel(androidImpl);
     try {
       await _local.cancelAll();
     } catch (e) {
-      print('Failed to cancel all notifications: $e');
+      debugPrint('Failed to cancel all notifications: $e');
     }
   }
 
@@ -223,19 +346,19 @@ await _ensureChannel(androidImpl);
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) {
-        print('No user logged in, skipping token registration');
+        debugPrint('No user logged in, skipping token registration');
         return;
       }
 
       final token = await FirebaseMessaging.instance.getToken();
       if (token == null || token.isEmpty) {
-        print('Failed to get FCM token');
+        debugPrint('Failed to get FCM token');
         return;
       }
 
       await _updateDeviceToken(token);
     } catch (e) {
-      print('Failed to register device token: $e');
+      debugPrint('Failed to register device token: $e');
     }
   }
 
@@ -250,9 +373,9 @@ await _ensureChannel(androidImpl);
         'platform': _getPlatform(),
       }, SetOptions(merge: true));
 
-      print('FCM token updated successfully: $token');
+      debugPrint('FCM token updated successfully: $token');
     } catch (e) {
-      print('Failed to update device token: $e');
+      debugPrint('Failed to update device token: $e');
     }
   }
 
@@ -267,31 +390,36 @@ await _ensureChannel(androidImpl);
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) return;
 
-      await FirebaseFirestore.instance.collection('users').doc(user.uid).update({
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .update({
         'fcmToken': FieldValue.delete(),
       });
 
       await FirebaseMessaging.instance.deleteToken();
-      print('FCM token unregistered successfully');
+      debugPrint('FCM token unregistered successfully');
     } catch (e) {
-      print('Failed to unregister device token: $e');
+      debugPrint('Failed to unregister device token: $e');
     }
   }
 
   Future<void> dispose() async {
     await _messageSub?.cancel();
     await _messageOpenedSub?.cancel();
+    await _tokenRefreshSub?.cancel();
     _initialized = false;
   }
 
   // Get current notification permission status
   Future<bool> areNotificationsEnabled() async {
     try {
-      final settings = await FirebaseMessaging.instance.getNotificationSettings();
+      final settings =
+          await FirebaseMessaging.instance.getNotificationSettings();
       return settings.authorizationStatus == AuthorizationStatus.authorized ||
           settings.authorizationStatus == AuthorizationStatus.provisional;
     } catch (e) {
-      print('Failed to check notification permission: $e');
+      debugPrint('Failed to check notification permission: $e');
       return false;
     }
   }
@@ -300,12 +428,28 @@ await _ensureChannel(androidImpl);
   Future<void> showCallbackReminder({
     required String targetName,
     required String message,
+    Map<String, dynamic>? payload,
     int id = 2001,
   }) async {
     await showIncomingCallNotification(
       title: 'Callback Reminder',
       body: 'Time to call back $targetName: $message',
+      payload: payload,
       id: id,
+      callStyle: false,
+    );
+  }
+
+  Future<void> sendIncomingCallPush({
+    required String token,
+    required String callId,
+    required String callerId,
+    required String callerEmail,
+    required String callType,
+  }) async {
+    debugPrint(
+      'sendIncomingCallPush requires backend/Cloud Function. '
+      'token=$token, callId=$callId, callerId=$callerId, callType=$callType',
     );
   }
 
@@ -318,6 +462,7 @@ await _ensureChannel(androidImpl);
       title: 'Missed Call',
       body: 'You missed a call from $callerName',
       id: id,
+      callStyle: false,
     );
   }
 }

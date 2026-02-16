@@ -1,10 +1,16 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'call_service.dart';
 import 'app_error.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'video_call_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'call_log_service.dart';
+import 'notification_service.dart';
 
 class CallScreen extends StatefulWidget {
   final String callId;
@@ -21,6 +27,7 @@ class CallScreen extends StatefulWidget {
 }
 
 class _CallScreenState extends State<CallScreen> {
+  static const int _ongoingCallNotificationId = 9001;
   final WebRTCCall call = WebRTCCall();
   final CallService service = CallService();
   final CallLogService _callLogService = CallLogService();
@@ -33,6 +40,7 @@ class _CallScreenState extends State<CallScreen> {
   late DateTime _callStartTime;
   bool _loggedCall = false;
   String _callDuration = "00:00";
+  late StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> _callListener;
 
   void _showError(String message) {
     if (!mounted) return;
@@ -82,6 +90,22 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     _callStartTime = DateTime.now();
+    _callListener = FirebaseFirestore.instance
+        .collection('calls')
+        .doc(widget.callId)
+        .snapshots()
+        .listen((snapshot) async {
+      if (!snapshot.exists) return;
+      final data = snapshot.data();
+      final status = data?['status'] as String?;
+      if (status == null) return;
+      if (_isTerminalStatus(status) && !_isEnding) {
+        await _logTerminalStatus(data ?? <String, dynamic>{}, status);
+      }
+      if (_isTerminalStatus(status) && mounted && !_isEnding) {
+        Navigator.of(context).pop();
+      }
+    });
 
     Future.microtask(() async {
       try {
@@ -98,6 +122,12 @@ class _CallScreenState extends State<CallScreen> {
           setState(() => _callReady = true);
           _startCallTimer();
         }
+        await _startForegroundCallService();
+        await NotificationService.instance.showOngoingCallNotification(
+          id: _ongoingCallNotificationId,
+          title: 'Call in progress',
+          body: 'Tap to return to call',
+        );
         if (!widget.isCaller) {
           await service.updateCallStatus(widget.callId, "accepted");
         }
@@ -113,9 +143,65 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _callListener.cancel();
     call.close(widget.callId).catchError((_) {});
+    _stopForegroundCallService();
+    NotificationService.instance
+        .cancelNotification(_ongoingCallNotificationId)
+        .catchError((_) {});
     _messageController.dispose();
     super.dispose();
+  }
+
+  Future<void> _startForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'ongoing_call_channel',
+          channelName: 'Ongoing Calls',
+          channelDescription: 'Persistent notification while a call is active',
+          channelImportance: NotificationChannelImportance.LOW,
+          priority: NotificationPriority.LOW,
+          visibility: NotificationVisibility.VISIBILITY_PUBLIC,
+          isSticky: true,
+        ),
+        iosNotificationOptions: const IOSNotificationOptions(),
+        foregroundTaskOptions: const ForegroundTaskOptions(
+          interval: 5000,
+          autoRunOnBoot: false,
+          allowWakeLock: true,
+          allowWifiLock: true,
+        ),
+      );
+
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (!isRunning) {
+        await FlutterForegroundTask.startService(
+          notificationTitle: 'Call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      } else {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to start foreground call service: $e');
+    }
+  }
+
+  Future<void> _stopForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (isRunning) {
+        await FlutterForegroundTask.stopService();
+      }
+    } catch (e) {
+      debugPrint('Failed to stop foreground call service: $e');
+    }
   }
 
   Future<void> _logCall({
@@ -123,6 +209,7 @@ class _CallScreenState extends State<CallScreen> {
     required String callType,
     required String targetUserId,
     required String targetEmail,
+    required String direction,
   }) async {
     if (_loggedCall) return;
     final currentUser = FirebaseAuth.instance.currentUser;
@@ -142,6 +229,8 @@ class _CallScreenState extends State<CallScreen> {
           (isCaller ? null : currentUser.displayName) ?? receiverEmail;
 
       await _callLogService.saveCallLog(
+        callId: widget.callId,
+        callLogId: '${widget.callId}_${currentUser.uid}',
         callerId: callerId,
         callerName: callerName,
         callerEmail: callerEmail,
@@ -152,6 +241,7 @@ class _CallScreenState extends State<CallScreen> {
         callEndTime: DateTime.now(),
         callStatus: status,
         callType: callType,
+        direction: direction,
       );
       _loggedCall = true;
     } catch (e) {
@@ -307,15 +397,94 @@ class _CallScreenState extends State<CallScreen> {
     if (_isEnding) return;
     setState(() => _isEnding = true);
 
-    if (targetUserId != null && targetEmail != null) {
-      await _logCall(
-        status: 'completed',
-        callType: 'audio',
-        targetUserId: targetUserId,
-        targetEmail: targetEmail,
-      );
+    try {
+      final callSnapshot = await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .get();
+      final data = callSnapshot.data() ?? <String, dynamic>{};
+      final isConnected = _wasConnected(data);
+      final localStatus = isConnected
+          ? 'completed'
+          : (widget.isCaller ? 'cancelled' : 'missed');
+      final callDocStatus = isConnected ? 'ended' : localStatus;
+
+      await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .update({
+        'status': callDocStatus,
+        'callEndTime': FieldValue.serverTimestamp(),
+        'endedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (targetUserId != null && targetEmail != null) {
+        await _logCall(
+          status: localStatus,
+          callType: 'audio',
+          targetUserId: targetUserId,
+          targetEmail: targetEmail,
+          direction: widget.isCaller ? 'outgoing' : 'incoming',
+        );
+      }
+      if (!mounted) return;
+      await _stopForegroundCallService();
+      await NotificationService.instance
+          .cancelNotification(_ongoingCallNotificationId);
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (e) {
+      _showError('Failed to end the call.');
+    } finally {
+      if (mounted) {
+        setState(() => _isEnding = false);
+      }
     }
-    if (mounted) Navigator.pop(context);
+  }
+
+  bool _isTerminalStatus(String status) {
+    return status == 'ended' ||
+        status == 'missed' ||
+        status == 'rejected' ||
+        status == 'cancelled';
+  }
+
+  bool _wasConnected(Map<String, dynamic> data) {
+    final status = data['status'] as String?;
+    return data['acceptedAt'] != null ||
+        data['callConnectedAt'] != null ||
+        status == 'accepted' ||
+        status == 'connected' ||
+        status == 'active' ||
+        status == 'ended';
+  }
+
+  Future<void> _logTerminalStatus(
+    Map<String, dynamic> data,
+    String status,
+  ) async {
+    if (_loggedCall) return;
+
+    final targetUserId = widget.isCaller
+        ? data["receiverId"] as String?
+        : data["callerId"] as String?;
+    final targetEmail = widget.isCaller
+        ? data["receiverEmail"] as String?
+        : data["callerEmail"] as String?;
+    if (targetUserId == null || targetEmail == null) return;
+
+    String finalStatus = status;
+    if (status == 'ended') {
+      finalStatus = _wasConnected(data) ? 'completed' : 'cancelled';
+    }
+
+    await _logCall(
+      status: finalStatus,
+      callType: (data['callType'] as String?) ?? 'audio',
+      targetUserId: targetUserId,
+      targetEmail: targetEmail,
+      direction: widget.isCaller ? 'outgoing' : 'incoming',
+    );
   }
 
   @override
@@ -353,15 +522,13 @@ class _CallScreenState extends State<CallScreen> {
             );
           }
 
-          final data = snapshot.data?.data();
-          final targetUserId = data == null
-              ? null
-              : (widget.isCaller ? data["receiverId"] : data["callerId"])
-                  as String?;
-          final targetEmail = data == null
-              ? null
-              : (widget.isCaller ? data["receiverEmail"] : data["callerEmail"])
-                  as String?;
+          final data = snapshot.data?.data() ?? <String, dynamic>{};
+          final targetUserId = widget.isCaller
+              ? data["receiverId"] as String?
+              : data["callerId"] as String?;
+          final targetEmail = widget.isCaller
+              ? data["receiverEmail"] as String?
+              : data["callerEmail"] as String?;
 
           return Scaffold(
             backgroundColor: Colors.black,
