@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -23,7 +24,7 @@ class AuthService {
       return user;
     } on FirebaseAuthException catch (e) {
       // ignore: avoid_print
-      print('Registration error: ${e.message}');
+      debugPrint('Registration error: ${e.message}');
       return null;
     }
   }
@@ -37,7 +38,7 @@ class AuthService {
       return userCredential.user;
     } on FirebaseAuthException catch (e) {
       // ignore: avoid_print
-      print('Login error: ${e.message}');
+      debugPrint('Login error: ${e.message}');
       return null;
     }
   }

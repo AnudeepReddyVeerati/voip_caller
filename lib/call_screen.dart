@@ -1,11 +1,16 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'call_service.dart';
 import 'app_error.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'video_call_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'call_log_service.dart';
+import 'notification_service.dart';
 
 class CallScreen extends StatefulWidget {
   final String callId;
@@ -22,6 +27,7 @@ class CallScreen extends StatefulWidget {
 }
 
 class _CallScreenState extends State<CallScreen> {
+  static const int _ongoingCallNotificationId = 9001;
   final WebRTCCall call = WebRTCCall();
   final CallService service = CallService();
   final CallLogService _callLogService = CallLogService();
@@ -34,6 +40,7 @@ class _CallScreenState extends State<CallScreen> {
   late DateTime _callStartTime;
   bool _loggedCall = false;
   String _callDuration = "00:00";
+  late StreamSubscription<DocumentSnapshot<Map<String, dynamic>>> _callListener;
 
   void _showError(String message) {
     if (!mounted) return;
@@ -83,20 +90,44 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     _callStartTime = DateTime.now();
+    _callListener = FirebaseFirestore.instance
+        .collection('calls')
+        .doc(widget.callId)
+        .snapshots()
+        .listen((snapshot) async {
+      if (!snapshot.exists) return;
+      final data = snapshot.data();
+      final status = data?['status'] as String?;
+      if (status == null) return;
+      if (_isTerminalStatus(status) && !_isEnding) {
+        await _logTerminalStatus(data ?? <String, dynamic>{}, status);
+      }
+      if (_isTerminalStatus(status) && mounted && !_isEnding) {
+        Navigator.of(context).pop();
+      }
+    });
 
     Future.microtask(() async {
       try {
+        debugPrint(
+            'CallScreen.initState -> callId=${widget.callId}, isCaller=${widget.isCaller}');
         final permitted = await _ensurePermissions();
         if (!permitted) {
           _showError('Microphone permission is required to start a call.');
           if (mounted) Navigator.pop(context);
           return;
         }
-        await call.start(widget.callId, widget.isCaller);
+        await call.start(widget.callId, widget.isCaller, video: false);
         if (mounted) {
           setState(() => _callReady = true);
           _startCallTimer();
         }
+        await _startForegroundCallService();
+        await NotificationService.instance.showOngoingCallNotification(
+          id: _ongoingCallNotificationId,
+          title: 'Call in progress',
+          body: 'Tap to return to call',
+        );
         if (!widget.isCaller) {
           await service.updateCallStatus(widget.callId, "accepted");
         }
@@ -112,9 +143,65 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _callListener.cancel();
     call.close(widget.callId).catchError((_) {});
+    _stopForegroundCallService();
+    NotificationService.instance
+        .cancelNotification(_ongoingCallNotificationId)
+        .catchError((_) {});
     _messageController.dispose();
     super.dispose();
+  }
+
+  Future<void> _startForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'ongoing_call_channel',
+          channelName: 'Ongoing Calls',
+          channelDescription: 'Persistent notification while a call is active',
+          channelImportance: NotificationChannelImportance.LOW,
+          priority: NotificationPriority.LOW,
+          visibility: NotificationVisibility.VISIBILITY_PUBLIC,
+          isSticky: true,
+        ),
+        iosNotificationOptions: const IOSNotificationOptions(),
+        foregroundTaskOptions: const ForegroundTaskOptions(
+          interval: 5000,
+          autoRunOnBoot: false,
+          allowWakeLock: true,
+          allowWifiLock: true,
+        ),
+      );
+
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (!isRunning) {
+        await FlutterForegroundTask.startService(
+          notificationTitle: 'Call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      } else {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Call in progress',
+          notificationText: 'Tap to return to call',
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to start foreground call service: $e');
+    }
+  }
+
+  Future<void> _stopForegroundCallService() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final isRunning = await FlutterForegroundTask.isRunningService;
+      if (isRunning) {
+        await FlutterForegroundTask.stopService();
+      }
+    } catch (e) {
+      debugPrint('Failed to stop foreground call service: $e');
+    }
   }
 
   Future<void> _logCall({
@@ -122,6 +209,7 @@ class _CallScreenState extends State<CallScreen> {
     required String callType,
     required String targetUserId,
     required String targetEmail,
+    required String direction,
   }) async {
     if (_loggedCall) return;
     final currentUser = FirebaseAuth.instance.currentUser;
@@ -141,6 +229,8 @@ class _CallScreenState extends State<CallScreen> {
           (isCaller ? null : currentUser.displayName) ?? receiverEmail;
 
       await _callLogService.saveCallLog(
+        callId: widget.callId,
+        callLogId: '${widget.callId}_${currentUser.uid}',
         callerId: callerId,
         callerName: callerName,
         callerEmail: callerEmail,
@@ -151,6 +241,7 @@ class _CallScreenState extends State<CallScreen> {
         callEndTime: DateTime.now(),
         callStatus: status,
         callType: callType,
+        direction: direction,
       );
       _loggedCall = true;
     } catch (e) {
@@ -210,7 +301,7 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
-                      value: channel,
+                      initialValue: channel,
                       decoration: InputDecoration(
                         labelText: "Notification Channel",
                         border: OutlineInputBorder(
@@ -219,8 +310,10 @@ class _CallScreenState extends State<CallScreen> {
                         filled: true,
                       ),
                       items: const [
-                        DropdownMenuItem(value: "WhatsApp", child: Text("WhatsApp")),
-                        DropdownMenuItem(value: "Google", child: Text("Google")),
+                        DropdownMenuItem(
+                            value: "WhatsApp", child: Text("WhatsApp")),
+                        DropdownMenuItem(
+                            value: "Google", child: Text("Google")),
                         DropdownMenuItem(value: "Phone", child: Text("Phone")),
                       ],
                       onChanged: (v) {
@@ -231,7 +324,7 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<int>(
-                      value: remindMinutes,
+                      initialValue: remindMinutes,
                       decoration: InputDecoration(
                         labelText: "Remind me in",
                         border: OutlineInputBorder(
@@ -304,24 +397,100 @@ class _CallScreenState extends State<CallScreen> {
     if (_isEnding) return;
     setState(() => _isEnding = true);
 
-    if (targetUserId != null && targetEmail != null) {
-      await _logCall(
-        status: 'completed',
-        callType: 'audio',
-        targetUserId: targetUserId,
-        targetEmail: targetEmail,
-      );
+    try {
+      final callSnapshot = await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .get();
+      final data = callSnapshot.data() ?? <String, dynamic>{};
+      final isConnected = _wasConnected(data);
+      final localStatus = isConnected
+          ? 'completed'
+          : (widget.isCaller ? 'cancelled' : 'missed');
+      final callDocStatus = isConnected ? 'ended' : localStatus;
+
+      await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .update({
+        'status': callDocStatus,
+        'callEndTime': FieldValue.serverTimestamp(),
+        'endedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (targetUserId != null && targetEmail != null) {
+        await _logCall(
+          status: localStatus,
+          callType: 'audio',
+          targetUserId: targetUserId,
+          targetEmail: targetEmail,
+          direction: widget.isCaller ? 'outgoing' : 'incoming',
+        );
+      }
+      if (!mounted) return;
+      await _stopForegroundCallService();
+      await NotificationService.instance
+          .cancelNotification(_ongoingCallNotificationId);
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (e) {
+      _showError('Failed to end the call.');
+    } finally {
+      if (mounted) {
+        setState(() => _isEnding = false);
+      }
     }
-    if (mounted) Navigator.pop(context);
+  }
+
+  bool _isTerminalStatus(String status) {
+    return status == 'ended' ||
+        status == 'missed' ||
+        status == 'rejected' ||
+        status == 'cancelled';
+  }
+
+  bool _wasConnected(Map<String, dynamic> data) {
+    final status = data['status'] as String?;
+    return data['acceptedAt'] != null ||
+        data['callConnectedAt'] != null ||
+        status == 'accepted' ||
+        status == 'connected' ||
+        status == 'active' ||
+        status == 'ended';
+  }
+
+  Future<void> _logTerminalStatus(
+    Map<String, dynamic> data,
+    String status,
+  ) async {
+    if (_loggedCall) return;
+
+    final targetUserId = widget.isCaller
+        ? data["receiverId"] as String?
+        : data["callerId"] as String?;
+    final targetEmail = widget.isCaller
+        ? data["receiverEmail"] as String?
+        : data["callerEmail"] as String?;
+    if (targetUserId == null || targetEmail == null) return;
+
+    String finalStatus = status;
+    if (status == 'ended') {
+      finalStatus = _wasConnected(data) ? 'completed' : 'cancelled';
+    }
+
+    await _logCall(
+      status: finalStatus,
+      callType: (data['callType'] as String?) ?? 'audio',
+      targetUserId: targetUserId,
+      targetEmail: targetEmail,
+      direction: widget.isCaller ? 'outgoing' : 'incoming',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return WillPopScope(
-      onWillPop: () async {
-        // Prevent accidental back navigation
-        return false;
-      },
+    return PopScope(
+      canPop: false,
       child: StreamBuilder(
         stream: service.callStream(widget.callId),
         builder: (context, snapshot) {
@@ -353,13 +522,13 @@ class _CallScreenState extends State<CallScreen> {
             );
           }
 
-          final data = snapshot.data?.data();
-          final targetUserId = data == null
-              ? null
-              : (widget.isCaller ? data["receiverId"] : data["callerId"]) as String?;
-          final targetEmail = data == null
-              ? null
-              : (widget.isCaller ? data["receiverEmail"] : data["callerEmail"]) as String?;
+          final data = snapshot.data?.data() ?? <String, dynamic>{};
+          final targetUserId = widget.isCaller
+              ? data["receiverId"] as String?
+              : data["callerId"] as String?;
+          final targetEmail = widget.isCaller
+              ? data["receiverEmail"] as String?
+              : data["callerEmail"] as String?;
 
           return Scaffold(
             backgroundColor: Colors.black,
@@ -387,7 +556,7 @@ class _CallScreenState extends State<CallScreen> {
                           ),
                         ),
                         const SizedBox(height: 24),
-                        
+
                         // User name/email
                         if (targetEmail != null)
                           Text(
@@ -399,7 +568,7 @@ class _CallScreenState extends State<CallScreen> {
                             ),
                           ),
                         const SizedBox(height: 12),
-                        
+
                         // Call status and duration
                         if (_callReady)
                           Text(
@@ -417,7 +586,7 @@ class _CallScreenState extends State<CallScreen> {
                               fontSize: 16,
                             ),
                           ),
-                        
+
                         // Audio indicator
                         const SizedBox(height: 32),
                         if (_callReady)
@@ -452,7 +621,7 @@ class _CallScreenState extends State<CallScreen> {
                       ],
                     ),
                   ),
-                  
+
                   // Control buttons
                   Padding(
                     padding: const EdgeInsets.all(24.0),
@@ -466,35 +635,46 @@ class _CallScreenState extends State<CallScreen> {
                               icon: _muted ? Icons.mic_off : Icons.mic,
                               label: _muted ? "Unmute" : "Mute",
                               onPressed: _callReady ? _toggleMute : null,
-                              backgroundColor: _muted ? Colors.red.shade700 : Colors.white24,
+                              backgroundColor:
+                                  _muted ? Colors.red.shade700 : Colors.white24,
                             ),
                             _buildControlButton(
                               icon: Icons.videocam,
                               label: "Video",
-                              onPressed: (targetUserId == null) ? null : () {
-                                final currentUser = FirebaseAuth.instance.currentUser;
-                                if (currentUser == null) {
-                                  _showError('Unable to start video call.');
-                                  return;
-                                }
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => VideoCallScreen(
-                                      callId: widget.callId,
-                                      isCaller: widget.isCaller,
-                                      callerId: widget.isCaller ? currentUser.uid : targetUserId,
-                                      calleeId: widget.isCaller ? targetUserId : currentUser.uid,
-                                    ),
-                                  ),
-                                );
-                              },
+                              onPressed: (targetUserId == null)
+                                  ? null
+                                  : () {
+                                      final currentUser =
+                                          FirebaseAuth.instance.currentUser;
+                                      if (currentUser == null) {
+                                        _showError(
+                                            'Unable to start video call.');
+                                        return;
+                                      }
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => VideoCallScreen(
+                                            callId: widget.callId,
+                                            isCaller: widget.isCaller,
+                                            callerId: widget.isCaller
+                                                ? currentUser.uid
+                                                : targetUserId,
+                                            calleeId: widget.isCaller
+                                                ? targetUserId
+                                                : currentUser.uid,
+                                          ),
+                                        ),
+                                      );
+                                    },
                               backgroundColor: Colors.white24,
                             ),
                             _buildControlButton(
                               icon: Icons.schedule,
                               label: _sendingCallback ? "..." : "Callback",
-                              onPressed: (targetUserId == null || targetEmail == null || _sendingCallback)
+                              onPressed: (targetUserId == null ||
+                                      targetEmail == null ||
+                                      _sendingCallback)
                                   ? null
                                   : () => _showCallbackDialog(
                                         targetUserId: targetUserId,
@@ -504,9 +684,9 @@ class _CallScreenState extends State<CallScreen> {
                             ),
                           ],
                         ),
-                        
+
                         const SizedBox(height: 24),
-                        
+
                         // End call button
                         SizedBox(
                           width: double.infinity,
@@ -577,7 +757,7 @@ class _CallScreenState extends State<CallScreen> {
             boxShadow: onPressed != null
                 ? [
                     BoxShadow(
-                      color: backgroundColor.withOpacity(0.3),
+                      color: backgroundColor.withValues(alpha: 0.3),
                       blurRadius: 8,
                       spreadRadius: 2,
                     ),
