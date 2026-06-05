@@ -128,10 +128,31 @@ class _UsersScreenState extends State<UsersScreen> {
         for (final doc in snapshot.docs) {
           if (_processedMissedCallIds.contains(doc.id)) continue;
           _processedMissedCallIds.add(doc.id);
+
+          // 1) Log missed call in call_logs
           await _callLogService.logMissedIncomingCallFromCallDoc(
             doc,
             currentUserId: currentUser!.uid,
           );
+
+          // 2) Optional: create callback reminder for missed call
+          final data = doc.data();
+          final callerId = data['callerId'] as String?;
+          final callerEmail = data['callerEmail'] as String?;
+          if (callerId != null &&
+              callerId.isNotEmpty &&
+              callerEmail != null &&
+              callerEmail.isNotEmpty) {
+            final remindAt = DateTime.now().add(const Duration(minutes: 15));
+            await _callService.createCallbackReminder(
+              targetId: callerId,
+              targetEmail: callerEmail,
+              message: 'You missed a call from this contact.',
+              remindAt: remindAt,
+              channel:
+                  (data['callType'] as String?) == 'video' ? 'Video' : 'Phone',
+            );
+          }
         }
       },
       onError: (error) {
@@ -268,10 +289,37 @@ class _UsersScreenState extends State<UsersScreen> {
             .update({'status': 'rejected'}).catchError((_) {});
       } else if (action == 'callback') {
         await NotificationService.instance.cancelNotification(callId.hashCode);
+        if (!mounted) return;
+
+        // Ask for custom callback message to send to caller.
+        final customMessage = await _askCallbackMessage(context);
+        if (customMessage == null || customMessage.isEmpty) {
+          return;
+        }
+
+        // 1) Mark call as "call back later"
         await FirebaseFirestore.instance
             .collection('calls')
             .doc(callId)
             .update({'status': 'callback_later'}).catchError((_) {});
+
+        // 2) Create callback reminder for current user
+        final remindAt = DateTime.now().add(const Duration(minutes: 10));
+        await _callService.createCallbackReminder(
+          targetId: callerId,
+          targetEmail: callerEmail,
+          message: customMessage,
+          remindAt: remindAt,
+          channel: callType == 'video' ? 'Video' : 'Phone',
+        );
+
+        // 3) Notify caller
+        await _callService.sendCallbackMessageToCaller(
+          toUserId: callerId,
+          toEmail: callerEmail,
+          callId: callId,
+          message: customMessage,
+        );
       }
     });
   }
@@ -923,6 +971,40 @@ class _UsersScreenState extends State<UsersScreen> {
         ],
       ),
     );
+  }
+
+  /// Ask user for custom callback text.
+  Future<String?> _askCallbackMessage(BuildContext context) async {
+    final controller = TextEditingController(
+      text: 'I could not answer. I will call you back later.',
+    );
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Send a message?'),
+        content: TextField(
+          controller: controller,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Message to caller',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    return value;
   }
 
   void _showLogoutDialog() {

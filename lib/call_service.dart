@@ -187,6 +187,7 @@ class CallService {
         "message": message.trim(),
         "createdAt": FieldValue.serverTimestamp(),
         "read": false,
+        "isRead": false,
       });
 
       // Update call document
@@ -200,12 +201,65 @@ class CallService {
     });
   }
 
+  /// Create a callback reminder document.
+  Future<String> createCallbackReminder({
+    required String targetId,
+    required String targetEmail,
+    required String message,
+    required DateTime remindAt,
+    String channel = 'Phone',
+  }) async {
+    return _guardFirestore(() async {
+      _requireUser();
+
+      final doc = await _firestore.collection('callbacks').add({
+        'ownerId': uid,
+        'ownerEmail': email,
+        'targetId': targetId,
+        'targetEmail': targetEmail,
+        'message': message,
+        'channel': channel,
+        'status': 'scheduled',
+        'attemptCount': 0,
+        'remindAt': Timestamp.fromDate(remindAt),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      return doc.id;
+    });
+  }
+
+  /// Send a "will call you back" message to the caller.
+  Future<void> sendCallbackMessageToCaller({
+    required String toUserId,
+    required String toEmail,
+    required String callId,
+    required String message,
+  }) async {
+    await _guardFirestore(() async {
+      _requireUser();
+      await _firestore.collection('notifications').add({
+        'type': 'callback_message',
+        'toUserId': toUserId,
+        'toEmail': toEmail,
+        'fromUserId': uid,
+        'fromEmail': email,
+        'callId': callId,
+        'message': message,
+        'read': false,
+        'isRead': false,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
   Stream<QuerySnapshot<Map<String, dynamic>>> pendingCallbacksStream() {
     _requireUser();
     return _firestore
         .collection("callbacks")
         .where("ownerId", isEqualTo: uid)
-        .where("status", isEqualTo: "pending")
+        .where("status", whereIn: const ["pending", "scheduled"])
         .orderBy("remindAt")
         .snapshots();
   }
@@ -233,7 +287,7 @@ class CallService {
     await _guardFirestore(() {
       _requireUser();
       return _firestore.collection("callbacks").doc(callbackId).update({
-        "status": "pending",
+        "status": "scheduled",
         "attemptCount": FieldValue.increment(1),
         "updatedAt": FieldValue.serverTimestamp(),
         "remindAt": Timestamp.fromDate(DateTime.now().add(remindIn)),
@@ -256,6 +310,7 @@ class CallService {
       _requireUser();
       return _firestore.collection("notifications").doc(notificationId).update({
         "read": true,
+        "isRead": true,
         "readAt": FieldValue.serverTimestamp(),
       });
     });
