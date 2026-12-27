@@ -1,5 +1,6 @@
-const functions = require("firebase-functions");
+const functions = require("firebase-functions/v1");
 const admin = require("firebase-admin");
+const { FieldValue } = require("firebase-admin/firestore");
 
 admin.initializeApp();
 
@@ -7,19 +8,29 @@ admin.initializeApp();
 async function push(userId, data) {
   if (!userId) return;
 
-  const user = await admin.firestore().collection("users").doc(userId).get();
+  const ref = admin.firestore().collection("users").doc(userId);
+  const user = await ref.get();
   const token = user.exists && user.data().fcmToken;
   if (!token) {
     functions.logger.warn("No phone registered for user", userId);
     return;
   }
 
-  await admin.messaging().send({
-    token,
-    // Worthless once the caller has given up, so don't deliver it late.
-    android: { priority: "high", ttl: 40 * 1000 },
-    data,
-  });
+  try {
+    await admin.messaging().send({
+      token,
+      // Worthless once the caller has given up, so don't deliver it late.
+      android: { priority: "high", ttl: 40 * 1000 },
+      data,
+    });
+  } catch (error) {
+    if (error.code !== "messaging/registration-token-not-registered") throw error;
+    // The app was uninstalled. Forget the phone unless it has registered again.
+    const now = await ref.get();
+    if (now.data()?.fcmToken === token) {
+      await ref.update({ fcmToken: FieldValue.delete() });
+    }
+  }
 }
 
 /** A new call: ring the other phone. */
