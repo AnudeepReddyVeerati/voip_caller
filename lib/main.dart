@@ -1,168 +1,69 @@
-import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'call_service.dart';
+import 'package:flutter/material.dart';
+
+import 'calls/call_coordinator.dart';
+import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
-import 'screens/users_screen.dart'; // Users / contacts screen
-import 'app_error.dart';
-import 'notification_service.dart';
-import 'app_navigator.dart';
+import 'services/app_navigator.dart';
+import 'services/notification_service.dart';
+import 'theme.dart';
 
-@pragma('vm:entry-point')
-Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
-  await NotificationService.instance.init();
-
-  final data = message.data;
-  if (data['type'] == 'call' || data['type'] == 'incoming_call') {
-    final callId = data['callId'] ?? '';
-    await NotificationService.instance.showIncomingCallNotification(
-      title: 'Incoming Call',
-      body: 'Someone is calling you...',
-      id: callId.hashCode,
-      callStyle: true,
-      payload: data,
-    );
-  }
-}
-
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  try {
-    await Firebase.initializeApp();
-    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-    await NotificationService.instance.init();
-  } on FirebaseException catch (e) {
-    final appError = mapFirestoreException(e);
-    debugPrint(
-        'Firebase init failed: ${appError.code} - ${appError.originalMessage}');
-  } catch (e) {
-    debugPrint('Firebase init failed: $e');
-  }
-
-  runApp(const MyApp());
+  await Firebase.initializeApp();
+  FirebaseMessaging.onBackgroundMessage(onBackgroundPush);
+  runApp(const VoipApp());
 }
 
-class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+class VoipApp extends StatefulWidget {
+  const VoipApp({super.key});
 
   @override
-  State<MyApp> createState() => _MyAppState();
+  State<VoipApp> createState() => _VoipAppState();
 }
 
-class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
-  final CallService service = CallService();
-  StreamSubscription<User?>? _authSub;
+class _VoipAppState extends State<VoipApp> {
+  CallCoordinator? _coordinator;
+  bool _ready = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _initializeApp();
-    _listenToAuthChanges();
+    FirebaseAuth.instance.authStateChanges().listen(_onUser);
   }
 
-  @override
-  void dispose() {
-    _cleanup();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  Future<void> _initializeApp() async {
-    final currentUser = FirebaseAuth.instance.currentUser;
-    if (currentUser != null) {
-      await service.setUserOnline().catchError((e) {
-        debugPrint('Failed to set user online: $e');
-      });
-    }
-  }
-
-  void _listenToAuthChanges() {
-    _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
-      if (user != null) {
-        service.setUserOnline().catchError((_) {});
-      } else {
-        _cleanup();
-      }
+  void _onUser(User? user) {
+    if (_ready && user?.uid == _coordinator?.myId) return;
+    // Leave any screen that belonged to whoever was signed in before.
+    appNavigatorKey.currentState?.popUntil((r) => r.isFirst);
+    _coordinator?.dispose();
+    setState(() {
+      _ready = true;
+      _coordinator = user == null ? null : CallCoordinator(myId: user.uid);
     });
+    _coordinator?.start();
   }
-
-  void _cleanup() {
-    _authSub?.cancel();
-    _authSub = null;
-    service.setUserOffline().catchError((_) {});
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.resumed:
-        service.setUserOnline().catchError((_) {});
-        break;
-      case AppLifecycleState.paused:
-      case AppLifecycleState.inactive:
-        // Strict presence: mark offline as soon as app leaves foreground.
-        service.setUserOffline().catchError((_) {});
-        break;
-      case AppLifecycleState.detached:
-      case AppLifecycleState.hidden:
-        service.setUserOffline().catchError((_) {});
-        break;
-    }
-  }
-
-  // Incoming call detection is handled in UsersScreen.
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: appNavigatorKey,
-      debugShowCheckedModeBanner: false,
-      title: 'VOIP App',
-      theme: ThemeData(
-        primarySwatch: Colors.blue,
-        useMaterial3: true,
-        scaffoldBackgroundColor: Colors.white,
-        appBarTheme: const AppBarTheme(
-          centerTitle: true,
-          elevation: 0,
-        ),
-      ),
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-        primarySwatch: Colors.blue,
-        useMaterial3: true,
-        scaffoldBackgroundColor: Colors.black,
-        appBarTheme: const AppBarTheme(
-          centerTitle: true,
-          elevation: 0,
-        ),
-      ),
-      routes: {
-        '/login': (_) => const LoginScreen(),
-        '/users': (_) => const UsersScreen(),
-      },
-      home: StreamBuilder<User?>(
-        stream: FirebaseAuth.instance.authStateChanges(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Scaffold(
-              body: Center(
-                child: CircularProgressIndicator(),
-              ),
-            );
-          }
-
-          if (snapshot.hasData && snapshot.data != null) {
-            // Go directly to the users / contacts screen after login
-            return const UsersScreen();
-          }
-
-          return const LoginScreen();
-        },
+    final coordinator = _coordinator;
+    // Above the navigator, so sheets and pushed screens can reach it too.
+    return CallScope(
+      coordinator: coordinator,
+      child: MaterialApp(
+        navigatorKey: appNavigatorKey,
+        scaffoldMessengerKey: appMessengerKey,
+        debugShowCheckedModeBanner: false,
+        title: 'VoIP Caller',
+        theme: buildTheme(Brightness.light),
+        darkTheme: buildTheme(Brightness.dark),
+        home: !_ready
+            ? const Scaffold()
+            : coordinator == null
+                ? const LoginScreen()
+                : HomeShell(key: ValueKey(coordinator.myId)),
       ),
     );
   }

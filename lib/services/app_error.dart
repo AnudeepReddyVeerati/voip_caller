@@ -33,7 +33,7 @@ String authErrorMessage(String code) {
     case 'wrong-password':
       return 'Incorrect password. Please try again.';
     case 'invalid-credential':
-      return 'Invalid credentials. Please try again.';
+      return 'That email and password don\'t match. Try again, or reset your password.';
     case 'too-many-requests':
       return 'Too many attempts. Please wait and try again.';
     case 'operation-not-allowed':
@@ -92,7 +92,7 @@ String firestoreErrorMessage(String code) {
     case 'already-exists':
       return 'This item already exists.';
     case 'unavailable':
-      return 'Service is temporarily unavailable. Please try again.';
+      return "Can't reach the server. Check your connection and try again.";
     case 'deadline-exceeded':
       return 'The request timed out. Please try again.';
     case 'resource-exhausted':
@@ -132,13 +132,4 @@ AppException mapFirestoreException(FirebaseException e) {
     code: e.code,
     originalMessage: e.message,
   );
-}
-
-bool isMissingIndexError(Object? error) {
-  return error is FirebaseException && error.code == 'failed-precondition';
-}
-
-String missingIndexUserMessage(FirebaseException e) {
-  final details = e.message ?? 'A Firestore index is missing for this query.';
-  return 'Missing Firestore index.\n\n$details';
 }
