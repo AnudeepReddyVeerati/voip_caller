@@ -20,17 +20,31 @@ firebase deploy --only functions
 ```
 
 The functions ring a phone when the app is closed. Without them, calls only
-arrive while the app is open.
+arrive while the app is open. Deploying functions needs the Firebase project to
+be on the pay-as-you-go (Blaze) plan, which has a free allowance.
 
 ## Calls between different networks
 
-Two phones on strict or mobile networks need a TURN relay. The app falls back
-to a shared public one that may be down. To use your own:
+Two phones on mobile data or a strict network need a TURN relay. Without one,
+those calls end in "Couldn't connect".
 
-```
-flutter build apk --dart-define=TURN_URL=turn:host:3478 \
-  --dart-define=TURN_USER=user --dart-define=TURN_PASS=pass
-```
+1. Get a relay. Open Relay (metered.ca) has a free plan. Its dashboard gives
+   you addresses, a username and a password.
+2. In the Firebase console, open Firestore and add a document `calls` in a
+   collection `config`, with these string fields:
+
+   | Field | Value |
+   | --- | --- |
+   | `turnUrls` | The addresses, separated by commas. Include one ending in `:443?transport=tcp`, for networks that block everything else. |
+   | `turnUsername` | The username |
+   | `turnPassword` | The password |
+
+3. To check it, add a boolean field `relayOnly` set to `true` and make a call.
+   Every call now has to use the relay, so if it connects, the relay works.
+   Then delete `relayOnly`.
+
+No new build is needed. Anyone signed in to the app can read these settings, so
+use a relay account that is only for this app.
 
 ## Where things are
 

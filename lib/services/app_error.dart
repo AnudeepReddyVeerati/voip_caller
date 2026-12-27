@@ -92,7 +92,7 @@ String firestoreErrorMessage(String code) {
     case 'already-exists':
       return 'This item already exists.';
     case 'unavailable':
-      return 'Service is temporarily unavailable. Please try again.';
+      return "Can't reach the server. Check your connection and try again.";
     case 'deadline-exceeded':
       return 'The request timed out. Please try again.';
     case 'resource-exhausted':

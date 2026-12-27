@@ -13,6 +13,10 @@ abstract final class CallStatus {
   static const busy = 'busy';
   static const failed = 'failed';
 
+  /// Both people called each other at once, and this call gave way to the
+  /// other one.
+  static const merged = 'merged';
+
   /// Declined with a message.
   static const replied = 'callback_later';
 
@@ -23,6 +27,7 @@ abstract final class CallStatus {
     cancelled,
     busy,
     failed,
+    merged,
     replied,
   };
 
@@ -66,9 +71,24 @@ enum EndReason {
 /// How long the caller lets it ring.
 const ringTimeout = Duration(seconds: 40);
 
-/// How long to wait for media once a call is answered, or to come back after
-/// the connection drops.
+/// How long to wait for media once a call is answered.
 const connectTimeout = Duration(seconds: 30);
+
+/// How long to keep trying after the connection drops, how soon to start, and
+/// how often to try again.
+const reconnectTimeout = Duration(seconds: 45);
+const firstRestartAfter = Duration(seconds: 2);
+const nextRestartAfter = Duration(seconds: 8);
+
+/// The receiver stops ringing by itself a little after the caller should have
+/// given up, in case the caller's phone died.
+const ringLimit = Duration(seconds: 50);
+
+/// When two people call each other at the same moment, both phones have to
+/// pick the same call to keep, without asking each other. Returns true if it's
+/// the one [myId] placed.
+bool keepsOwnCall({required String myId, required String theirId}) =>
+    myId.compareTo(theirId) < 0;
 
 /// An unanswered call older than this was abandoned (the caller's app was
 /// killed, say), so it shouldn't make the phone ring.

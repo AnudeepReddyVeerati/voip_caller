@@ -17,6 +17,7 @@ import '../services/people_service.dart';
 import '../services/reminder_service.dart';
 import 'call_session.dart';
 import 'call_status.dart';
+import 'ice_servers.dart';
 
 /// Lives for as long as you're signed in. Holds the lists every screen reads
 /// from, and is the only place calls are placed, answered or turned away.
@@ -45,6 +46,10 @@ class CallCoordinator with WidgetsBindingObserver {
   String? _answerWhenItArrives;
   final _handled = <String>{};
   bool _placing = false;
+  bool _joining = false;
+
+  /// Calls that arrived while one was being placed.
+  QuerySnapshot<Map<String, dynamic>>? _waiting;
 
   bool get onCall => _session != null;
 
@@ -71,6 +76,7 @@ class CallCoordinator with WidgetsBindingObserver {
     NotificationService.instance.onAnswer = _answerFromNotification;
     NotificationService.instance.start();
     _presence(true);
+    IceServers.instance.start();
 
     _listen(peopleService.watchEveryone(), (v) => people.value = v);
     _listen(logService.watch(), (v) => logs.value = v);
@@ -90,6 +96,8 @@ class CallCoordinator with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     NotificationService.instance.onAnswer = null;
+    IceServers.instance.stop();
+    _ringing?.limit?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
@@ -129,6 +137,9 @@ class CallCoordinator with WidgetsBindingObserver {
       _say("Couldn't place the call. Check your connection and try again.");
     } finally {
       _placing = false;
+      final waiting = _waiting;
+      _waiting = null;
+      if (waiting != null) _onIncoming(waiting);
     }
   }
 
@@ -181,6 +192,13 @@ class CallCoordinator with WidgetsBindingObserver {
   // --------------------------------------------------------- receiving calls
 
   void _onIncoming(QuerySnapshot<Map<String, dynamic>> snap) {
+    // Whether this is a second call or both of you calling at once depends on
+    // the one being placed right now, so finish that first.
+    if (_placing) {
+      _waiting = snap;
+      return;
+    }
+
     final ringing = _ringing;
     if (ringing != null &&
         !ringing.busy &&
@@ -201,6 +219,17 @@ class CallCoordinator with WidgetsBindingObserver {
             .catchError((_) => false);
         continue;
       }
+      final session = _session;
+      if (session != null &&
+          session.isUnanswered &&
+          session.other.id == data['callerId']) {
+        // You're calling each other. One of you joins the other's call.
+        if (!keepsOwnCall(myId: myId, theirId: session.other.id)) {
+          _joinInstead(session, doc.id,
+              theirVideo: data['callType'] == 'video');
+        }
+        continue;
+      }
       if (onCall || _ringing != null) {
         calls
             .finish(doc.id, CallStatus.busy, onlyIfRinging: true)
@@ -208,6 +237,36 @@ class CallCoordinator with WidgetsBindingObserver {
         continue;
       }
       _ring(doc.id, data);
+    }
+  }
+
+  Future<void> _joinInstead(
+    CallSession mine,
+    String theirCallId, {
+    required bool theirVideo,
+  }) async {
+    if (_joining) return;
+    _joining = true;
+    try {
+      final video = mine.startedWithVideo;
+      if (!await calls.accept(theirCallId, video: video)) return;
+      await mine.giveWay();
+      _openCall(
+        CallSession(
+          callId: theirCallId,
+          other: mine.other,
+          isCaller: false,
+          video: video,
+        )
+          ..remoteVideoOn = theirVideo
+          ..speaker = theirVideo || video,
+        replace: true,
+      );
+    } catch (e) {
+      // Your own call is still ringing, so nothing is lost.
+      debugPrint('Joining their call: $e');
+    } finally {
+      _joining = false;
     }
   }
 
@@ -249,7 +308,14 @@ class CallCoordinator with WidgetsBindingObserver {
       transitionsBuilder: (_, animation, __, child) =>
           FadeTransition(opacity: animation, child: child),
     );
-    _ringing = _Ringing(callId, caller, video, data, route);
+    _ringing = _Ringing(callId, caller, video, data, route)
+      ..limit = Timer(ringLimit, () {
+        if (_ringing?.callId != callId || _ringing!.busy) return;
+        _stopRinging();
+        calls
+            .finish(callId, CallStatus.missed, onlyIfRinging: true)
+            .catchError((_) => false);
+      });
     appNavigatorKey.currentState!.push(route);
   }
 
@@ -265,6 +331,7 @@ class CallCoordinator with WidgetsBindingObserver {
     final ringing = _ringing;
     if (ringing == null) return;
     _ringing = null;
+    ringing.limit?.cancel();
     NotificationService.instance.cancelFor(ringing.callId);
     final route = ringing.route;
     if (route != null && route.isActive) {
@@ -293,6 +360,7 @@ class CallCoordinator with WidgetsBindingObserver {
       return;
     }
     _ringing = null;
+    ringing.limit?.cancel();
     final session = CallSession(
       callId: ringing.callId,
       other: ringing.caller,
@@ -386,6 +454,7 @@ class _Ringing {
   final Map<String, dynamic> data;
   final Route<void>? route;
   bool busy = false;
+  Timer? limit;
 }
 
 /// Gives every screen below it the [CallCoordinator].

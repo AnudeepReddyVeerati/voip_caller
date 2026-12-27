@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -22,6 +23,8 @@ class CallService {
 
   CallDoc doc(String callId) => _db.collection('calls').doc(callId);
 
+  static const _patience = Duration(seconds: 12);
+
   static String _newId() =>
       '${DateTime.now().millisecondsSinceEpoch}${Random().nextInt(999999)}';
 
@@ -31,8 +34,10 @@ class CallService {
     required bool video,
   }) async {
     final id = _newId();
-    try {
-      await doc(id).set({
+    // A transaction, because a plain write made offline is kept and sent later,
+    // which would ring their phone long after you gave up.
+    final write = _db.runTransaction((tx) async {
+      tx.set(doc(id), {
         'callId': id,
         'callerId': _uid,
         'callerName': me.name,
@@ -47,6 +52,15 @@ class CallService {
         'status': CallStatus.calling,
         'createdAt': FieldValue.serverTimestamp(),
       });
+    });
+    try {
+      await write.timeout(_patience);
+    } on TimeoutException {
+      write
+          .then((_) => finish(id, CallStatus.cancelled))
+          .catchError((_) => false);
+      throw AppException(
+          "Couldn't place the call. Check your connection and try again.");
     } on FirebaseException catch (e) {
       throw mapFirestoreException(e);
     }
@@ -72,7 +86,7 @@ class CallService {
 
   /// Answers the call. Returns false if the caller has already given up.
   Future<bool> accept(String callId, {required bool video}) =>
-      _db.runTransaction((tx) async {
+      _db.runTransaction<bool>((tx) async {
         final snap = await tx.get(doc(callId));
         if (snap.data()?['status'] != CallStatus.calling) return false;
         tx.update(doc(callId), {
@@ -81,7 +95,7 @@ class CallService {
           'acceptedAt': FieldValue.serverTimestamp(),
         });
         return true;
-      });
+      }).timeout(_patience);
 
   /// Moves the call to a finished [status], unless it's already finished.
   ///

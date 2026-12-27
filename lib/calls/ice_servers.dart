@@ -1,35 +1,77 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
 /// Servers that help two phones reach each other.
 ///
-/// STUN is enough on most home Wi-Fi. When both people are on mobile data or a
-/// strict network such as a college one, a TURN relay is needed. Set your own
-/// at build time:
+/// STUN is enough when both phones are on ordinary home Wi-Fi. On mobile data,
+/// or a strict network such as a college one, calls need a TURN relay.
 ///
-///     flutter build apk \
-///       --dart-define=TURN_URL=turn:your.server:3478 \
-///       --dart-define=TURN_USER=... --dart-define=TURN_PASS=...
-const _turnUrl = String.fromEnvironment('TURN_URL');
-const _turnUser = String.fromEnvironment('TURN_USER');
-const _turnPass = String.fromEnvironment('TURN_PASS');
+/// The relay is set in Firestore at `config/calls`, so it can be added or
+/// changed without a new build:
+///
+///  * `turnUrls`: one or more addresses, separated by commas
+///  * `turnUsername`, `turnPassword`
+///  * `relayOnly` (optional): true sends every call through the relay, which
+///    is the way to check that it works
+class IceServers {
+  IceServers._();
+  static final instance = IceServers._();
 
-final Map<String, dynamic> rtcConfig = {
-  'sdpSemantics': 'unified-plan',
-  'iceCandidatePoolSize': 2,
-  'iceServers': [
-    {'urls': 'stun:stun.l.google.com:19302'},
-    {'urls': 'stun:stun1.l.google.com:19302'},
-    if (_turnUrl.isNotEmpty)
-      {'urls': _turnUrl, 'username': _turnUser, 'credential': _turnPass}
-    else
-      // Shared public relay. No uptime guarantee.
-      for (final url in const [
-        'turn:openrelay.metered.ca:80',
-        'turn:openrelay.metered.ca:443',
-        'turn:openrelay.metered.ca:443?transport=tcp',
-      ])
+  Map<String, dynamic>? _settings;
+  StreamSubscription<Object?>? _sub;
+  Completer<void> _loaded = Completer<void>();
+
+  /// Keeps the settings up to date while signed in.
+  void start() {
+    _loaded = Completer<void>();
+    _sub = FirebaseFirestore.instance.doc('config/calls').snapshots().listen(
+      (snap) {
+        _settings = snap.data();
+        if (!_loaded.isCompleted) _loaded.complete();
+      },
+      onError: (Object e) {
+        debugPrint('Relay settings: $e');
+        if (!_loaded.isCompleted) _loaded.complete();
+      },
+    );
+  }
+
+  void stop() {
+    _sub?.cancel();
+    _sub = null;
+  }
+
+  /// Waits briefly if the settings are still loading, as when a notification
+  /// has just started the app, but never holds a call up for long.
+  Future<Map<String, dynamic>> config() async {
+    await _loaded.future.timeout(const Duration(seconds: 3), onTimeout: () {});
+    return rtcConfig(_settings);
+  }
+}
+
+/// The WebRTC configuration for [settings], the contents of `config/calls`.
+Map<String, dynamic> rtcConfig(Map<String, dynamic>? settings) {
+  final urls = '${settings?['turnUrls'] ?? ''}'
+      .split(',')
+      .map((u) => u.trim())
+      .where((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+      .toList();
+  return {
+    'sdpSemantics': 'unified-plan',
+    'iceCandidatePoolSize': 2,
+    if (urls.isNotEmpty && settings?['relayOnly'] == true)
+      'iceTransportPolicy': 'relay',
+    'iceServers': [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      for (final url in urls)
         {
           'urls': url,
-          'username': 'openrelayproject',
-          'credential': 'openrelayproject',
+          'username': '${settings?['turnUsername'] ?? ''}'.trim(),
+          'credential': '${settings?['turnPassword'] ?? ''}'.trim(),
         },
-  ],
-};
+    ],
+  };
+}

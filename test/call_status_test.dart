@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voip_caller/calls/call_status.dart';
+import 'package:voip_caller/calls/ice_servers.dart';
 import 'package:voip_caller/models/call_log.dart';
 import 'package:voip_caller/models/contact.dart';
 import 'package:voip_caller/services/notification_service.dart';
@@ -44,6 +45,52 @@ void main() {
 
     test('a call is still fresh for as long as the caller waits', () {
       expect(staleAfter, greaterThan(ringTimeout));
+    });
+  });
+
+  group('calling each other at once', () {
+    test('both phones keep the same call', () {
+      expect(keepsOwnCall(myId: 'asha', theirId: 'ravi'), isTrue);
+      expect(keepsOwnCall(myId: 'ravi', theirId: 'asha'), isFalse);
+    });
+
+    test('the call that gave way is not a missed call', () {
+      expect(CallStatus.isTerminal(CallStatus.merged), isTrue);
+      expect(CallStatus.missedByReceiver, isNot(contains(CallStatus.merged)));
+    });
+  });
+
+  test('the receiver never gives up before the caller does', () {
+    expect(ringLimit, greaterThan(ringTimeout));
+  });
+
+  group('relay settings', () {
+    List<dynamic> relays(Map<String, dynamic>? s) =>
+        (rtcConfig(s)['iceServers'] as List)
+            .where((e) => '${(e as Map)['urls']}'.startsWith('turn'))
+            .toList();
+
+    test('takes several addresses and ignores stray spaces', () {
+      final found = relays({
+        'turnUrls': ' turn:a:80, turn:a:443?transport=tcp ,',
+        'turnUsername': 'me ',
+        'turnPassword': ' pw',
+      });
+      expect(found, [
+        {'urls': 'turn:a:80', 'username': 'me', 'credential': 'pw'},
+        {
+          'urls': 'turn:a:443?transport=tcp',
+          'username': 'me',
+          'credential': 'pw',
+        },
+      ]);
+    });
+
+    test('still works with nothing set, or nonsense', () {
+      expect(relays(null), isEmpty);
+      expect(relays({'turnUrls': 'http://a', 'relayOnly': true}), isEmpty);
+      expect(rtcConfig({'relayOnly': true}).containsKey('iceTransportPolicy'),
+          isFalse);
     });
   });
 

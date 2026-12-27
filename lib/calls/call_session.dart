@@ -58,12 +58,13 @@ class CallSession extends CallControls {
   Timer? _ringTimer;
   Timer? _connectTimer;
   Timer? _statsTimer;
+  Timer? _restartTimer;
 
   Map<String, dynamic> _call = {};
   int _offerRev = 0;
   int _answeredRev = 0;
   bool _hasRemoteDescription = false;
-  final _pendingIce = <RTCIceCandidate>[];
+  final _theirIce = <RTCIceCandidate>[];
   bool _finished = false;
   bool _disposed = false;
   bool _usedVideo = false;
@@ -118,7 +119,8 @@ class CallSession extends CallControls {
   }
 
   Future<void> _setUpMedia() async {
-    final pc = _pc = await createPeerConnection(rtcConfig);
+    final pc =
+        _pc = await createPeerConnection(await IceServers.instance.config());
 
     pc.onIceCandidate = (c) {
       if (c.candidate == null || c.candidate!.isEmpty || _finished) return;
@@ -218,7 +220,7 @@ class CallSession extends CallControls {
     await _doc.update({
       'answer': {'sdp': answer.sdp, 'type': answer.type, 'rev': rev},
     });
-    await _flushIce();
+    _useAllIce();
   }
 
   Future<void> _maybeApplyAnswer() async {
@@ -230,24 +232,23 @@ class CallSession extends CallControls {
     _answeredRev = rev;
     await pc.setRemoteDescription(RTCSessionDescription(
         answer['sdp'] as String?, answer['type'] as String?));
-    await _flushIce();
+    _useAllIce();
   }
 
-  /// Candidates can arrive before the other side's description, and are lost
-  /// if added too early. Hold on to them until then.
+  /// Candidates can arrive before the description they belong to, and are lost
+  /// if added too early. Keep them all, and offer them again after each new
+  /// description. Ones already in use, or from an old route, are ignored.
   void _addIce(RTCIceCandidate c) {
-    if (!_hasRemoteDescription) {
-      _pendingIce.add(c);
-      return;
-    }
-    _pc?.addCandidate(c).catchError((Object e) => debugPrint('ICE add: $e'));
+    _theirIce.add(c);
+    if (_hasRemoteDescription) _useIce(c);
   }
 
-  Future<void> _flushIce() async {
+  void _useIce(RTCIceCandidate c) =>
+      _pc?.addCandidate(c).catchError((Object e) => debugPrint('ICE add: $e'));
+
+  void _useAllIce() {
     _hasRemoteDescription = true;
-    final waiting = List.of(_pendingIce);
-    _pendingIce.clear();
-    waiting.forEach(_addIce);
+    List.of(_theirIce).forEach(_useIce);
   }
 
   // ------------------------------------------------------------------ events
@@ -298,6 +299,7 @@ class CallSession extends CallControls {
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
         _connectTimer?.cancel();
+        _restartTimer?.cancel();
         if (connectedAt == null) {
           connectedAt = DateTime.now();
           if (isCaller) {
@@ -315,17 +317,24 @@ class CallSession extends CallControls {
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
         if (connectedAt == null) return; // the connect timer handles this
-        final failed =
-            state == RTCPeerConnectionState.RTCPeerConnectionStateFailed;
-        if (phase != CallPhase.reconnecting) {
-          phase = CallPhase.reconnecting;
-          _startConnectTimer();
-          _changed();
-        }
-        if (failed && isCaller) restartConnection();
+        if (phase == CallPhase.reconnecting) return;
+        phase = CallPhase.reconnecting;
+        _startConnectTimer();
+        _scheduleRestart(firstRestartAfter);
+        _changed();
       default:
         break;
     }
+  }
+
+  void _scheduleRestart(Duration wait) {
+    _restartTimer?.cancel();
+    if (!isCaller) return;
+    _restartTimer = Timer(wait, () {
+      if (_finished || phase != CallPhase.reconnecting) return;
+      restartConnection();
+      _scheduleRestart(nextRestartAfter);
+    });
   }
 
   /// Finds a new route to the other phone, after switching from Wi-Fi to
@@ -355,7 +364,8 @@ class CallSession extends CallControls {
 
   void _startConnectTimer() {
     _connectTimer?.cancel();
-    _connectTimer = Timer(connectTimeout, () {
+    _connectTimer =
+        Timer(connectedAt == null ? connectTimeout : reconnectTimeout, () {
       _finish(
         connectedAt == null ? EndReason.failed : EndReason.completed,
         writeStatus: connectedAt == null ? CallStatus.failed : CallStatus.ended,
@@ -531,6 +541,33 @@ class CallSession extends CallControls {
     return _finish(EndReason.cancelled, writeStatus: CallStatus.cancelled);
   }
 
+  /// Whether this is a call you placed that nobody has picked up yet.
+  bool get isUnanswered =>
+      isCaller &&
+      !_finished &&
+      (phase == CallPhase.dialing || phase == CallPhase.ringing);
+
+  /// Drops this call without a trace, because the same two people are now
+  /// talking on another one.
+  Future<void> giveWay() async {
+    if (_finished) return;
+    _finished = true;
+    await _stopListening();
+    await _releaseMedia();
+    await _calls
+        .finish(callId, CallStatus.merged, onlyIfRinging: true)
+        .catchError((_) => false);
+  }
+
+  Future<void> _stopListening() async {
+    _ringTimer?.cancel();
+    _connectTimer?.cancel();
+    _statsTimer?.cancel();
+    _restartTimer?.cancel();
+    await _docSub?.cancel();
+    await _iceSub?.cancel();
+  }
+
   Future<void> _finish(EndReason reason, {String? writeStatus}) async {
     if (_finished) return;
     _finished = true;
@@ -542,11 +579,7 @@ class CallSession extends CallControls {
     videoOn = remoteVideoOn = false;
     _changed();
 
-    _ringTimer?.cancel();
-    _connectTimer?.cancel();
-    _statsTimer?.cancel();
-    await _docSub?.cancel();
-    await _iceSub?.cancel();
+    await _stopListening();
 
     // Let go of the microphone first: the writes below can be slow offline.
     await _releaseMedia();

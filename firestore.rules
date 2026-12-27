@@ -48,6 +48,11 @@ service cloud.firestore {
       allow delete: if mine();
     }
 
+    // Relay server settings. Changed only from the Firebase console.
+    match /config/{doc} {
+      allow read: if signedIn();
+    }
+
     match /callbacks/{reminderId} {
       allow create: if isMe(request.resource.data.ownerId);
       allow read, delete: if isMe(resource.data.ownerId);
